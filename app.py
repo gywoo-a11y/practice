@@ -28,6 +28,15 @@ ADMIN_PASSWORD_HASH = hashlib.sha256("admin1234".encode("utf-8")).hexdigest()
 MAX_FAILED_ATTEMPTS = 3
 LOCKOUT_SECONDS = 300
 
+# 메인: 캠페인 매출 원차트 표시 순서 (DB `channel` 값과 동일)
+CHANNEL_PIE_ORDER = [
+    "Naver SA",
+    "Meta Ads",
+    "Google Ads",
+    "Kakao Moment",
+    "TikTok Ads",
+]
+
 
 def _sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -186,27 +195,54 @@ def render_dashboard(df: pd.DataFrame) -> None:
         )
         st.plotly_chart(fig_bar, use_container_width=True)
 
-    by_camp = (
-        f.groupby(["channel", "campaign"], as_index=False)
-        .agg(cost=("cost", "sum"), revenue=("revenue", "sum"), conversions=("conversions", "sum"))
-    )
-    by_camp["roas_camp"] = by_camp.apply(
-        lambda r: r["revenue"] / r["cost"] if r["cost"] else 0.0, axis=1
-    )
-    fig_treemap = px.treemap(
-        by_camp,
-        path=["channel", "campaign"],
-        values="revenue",
-        color="roas_camp",
-        color_continuous_scale="Blues",
-        title="채널 · 캠페인별 매출 구성 (색: ROAS)",
-    )
-    st.plotly_chart(fig_treemap, use_container_width=True)
+    st.subheader("채널별 캠페인 매출 구성 (원차트)")
+    st.caption("사이드바 필터(기간·채널·캠페인)가 적용된 데이터 기준입니다.")
+
+    pie_palette = px.colors.qualitative.Set2
+    row_a = st.columns(3)
+    row_b = st.columns(2)
+    pie_slots = [row_a[0], row_a[1], row_a[2], row_b[0], row_b[1]]
+
+    for slot, ch_name in zip(pie_slots, CHANNEL_PIE_ORDER):
+        with slot:
+            part = f[f["channel"] == ch_name]
+            camp_rev = part.groupby("campaign", as_index=False)["revenue"].sum()
+            camp_rev = camp_rev[camp_rev["revenue"] > 0]
+
+            if camp_rev.empty:
+                st.markdown(f"**{ch_name}**")
+                st.info("표시할 매출 데이터가 없습니다.")
+                continue
+
+            fig_pie = px.pie(
+                camp_rev,
+                names="campaign",
+                values="revenue",
+                hole=0.35,
+                color_discrete_sequence=pie_palette,
+            )
+            fig_pie.update_traces(textposition="inside", textinfo="percent+label")
+            fig_pie.update_layout(
+                showlegend=True,
+                legend=dict(orientation="h", yanchor="bottom", y=-0.35, x=0.5, xanchor="center"),
+                margin=dict(t=40, b=80, l=20, r=20),
+                title=dict(text=f"{ch_name} · 캠페인별 매출 비중", x=0.5, xanchor="center"),
+            )
+            st.plotly_chart(fig_pie, use_container_width=True)
 
     st.subheader("상세 데이터")
-    show = f.sort_values(["date", "channel", "campaign"]).copy()
-    show["date"] = show["date"].dt.strftime("%Y-%m-%d")
-    st.dataframe(show, use_container_width=True, hide_index=True)
+    show = (
+        f.assign(일자=f["date"].dt.strftime("%Y-%m-%d"))
+        .groupby("일자", as_index=False)
+        .agg(
+            노출=("impressions", "sum"),
+            클릭=("clicks", "sum"),
+            비용=("cost", "sum"),
+            전환=("conversions", "sum"),
+            매출=("revenue", "sum"),
+        )
+    )
+    st.dataframe(show.sort_values("일자"), use_container_width=True, hide_index=True)
 
 
 def main() -> None:
